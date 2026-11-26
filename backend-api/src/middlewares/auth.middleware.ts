@@ -40,7 +40,14 @@ function verifyBackendSessionToken(token: string): AuthenticatedUser | null {
     .createHmac('sha256', SESSION_SECRET)
     .update(data)
     .digest('base64url');
-  if (signature !== expectedSig) return null;
+  const sigBuf = Buffer.from(signature);
+  const expectedBuf = Buffer.from(expectedSig);
+  if (
+    sigBuf.length !== expectedBuf.length ||
+    !crypto.timingSafeEqual(sigBuf, expectedBuf)
+  ) {
+    return null;
+  }
 
   try {
     const parsed = JSON.parse(Buffer.from(data, 'base64url').toString('utf8'));
@@ -98,11 +105,11 @@ export async function verifyAuthToken(
   const { auth, error } = initFirebase();
 
   if (!auth || error) {
+    console.error('[backend-api] Error de inicialización Firebase Admin:', error);
     return res.status(500).json({
       ok: false,
       error:
-        error ||
-        'No fue posible verificar la sesión porque Firebase Admin no está configurado en el servidor.',
+        'No fue posible verificar tu sesión en este momento. Inténtalo de nuevo en unos segundos.',
     });
   }
 

@@ -6,6 +6,7 @@ import {
   UsernameConflictError,
   EmailConflictError,
   hashPassword,
+  verifyPassword,
 } from '../repositories/user.repository';
 
 export class ValidationError extends Error {
@@ -299,62 +300,11 @@ export class UserService {
       throw new InvalidCredentialsError('Correo o contraseña incorrectos');
     }
 
-    const expectedHash = hashPassword(password);
-    if (found.passwordHash !== expectedHash) {
+    if (!verifyPassword(password, found.passwordHash)) {
       throw new InvalidCredentialsError('Correo o contraseña incorrectos');
     }
 
     return found.profile;
-  }
-
-  async syncGoogleViaBackendAuth(
-    body: Record<string, unknown>
-  ): Promise<UserProfileRecord> {
-    const email = String(body.email ?? '')
-      .trim()
-      .toLowerCase();
-    if (!email || !EMAIL_REGEX.test(email)) {
-      throw new ValidationError(
-        'Selecciona o escribe un correo de Google válido.',
-        'email'
-      );
-    }
-
-    const existing = await this.repository.findByEmailWithCredentials(email);
-    if (existing) {
-      return existing.profile;
-    }
-
-    let uid = `ggl_${crypto
-      .createHash('md5')
-      .update(email)
-      .digest('hex')
-      .slice(0, 20)}`;
-    const { auth } = initFirebase();
-    if (auth) {
-      try {
-        const fbUser = await auth.getUserByEmail(email);
-        uid = fbUser.uid;
-      } catch {
-        // Si aún no existe en Firebase Auth, lo crea
-        try {
-          const created = await auth.createUser({
-            email,
-            displayName: String(body.displayName ?? 'Estudiante Google'),
-          });
-          uid = created.uid;
-        } catch {
-          // Usa el UID determinístico
-        }
-      }
-    }
-
-    return this.syncGoogleUser({
-      uid,
-      emailFromToken: email,
-      nameFromToken: String(body.displayName ?? ''),
-      body,
-    });
   }
 
   async syncGoogleUser(params: {

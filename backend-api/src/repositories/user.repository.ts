@@ -39,10 +39,31 @@ const USERS_COLLECTION = 'users';
 const USERNAMES_COLLECTION = 'usernames';
 
 export function hashPassword(password: string): string {
-  return crypto
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `scrypt$${salt}$${derived}`;
+}
+
+export function verifyPassword(password: string, storedHash: string): boolean {
+  if (storedHash.startsWith('scrypt$')) {
+    const parts = storedHash.split('$');
+    if (parts.length !== 3) return false;
+    const [, salt, expectedHex] = parts;
+    const derived = crypto.scryptSync(password, salt, 64);
+    const expected = Buffer.from(expectedHex, 'hex');
+    if (derived.length !== expected.length) return false;
+    return crypto.timingSafeEqual(derived, expected);
+  }
+
+  // Compatibilidad con hashes heredados SHA-256 si existiera alguno previo
+  const legacyHex = crypto
     .createHash('sha256')
     .update(`studyroom_salt_${password}`)
     .digest('hex');
+  const a = Buffer.from(legacyHex);
+  const b = Buffer.from(storedHash);
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
 }
 
 /**

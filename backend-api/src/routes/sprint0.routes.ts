@@ -13,13 +13,11 @@ router.get('/status', async (_req: Request, res: Response) => {
     const result = await sprint0Service.obtenerEstadoBaseTecnica();
     return res.status(200).json(result);
   } catch (err) {
-    const errMsg =
-      err instanceof Error
-        ? err.message
-        : 'Error inesperado al consultar Cloud Firestore.';
+    console.error('[backend-api] Error al consultar Cloud Firestore:', err);
     return res.status(500).json({
       ok: false,
-      error: `Error al consultar Cloud Firestore: ${errMsg}`,
+      error:
+        'No fue posible consultar el estado de conexión con Cloud Firestore en este momento. Inténtalo de nuevo.',
     });
   }
 });

@@ -34,7 +34,7 @@ app.use(
 
 app.use(express.json());
 
-// Documentación Swagger (TS-00)
+// Documentación Swagger
 app.use('/api-docs', swaggerUi.serve, swaggerUi.setup(swaggerSpec));
 
 // Endpoint de salud general
@@ -46,10 +46,11 @@ app.get('/api/health', (_req: Request, res: Response) => {
   });
 });
 
-// Rutas del Sprint 0 (TS-00 Base Técnica End-to-End)
+// Rutas de estado del sistema y Firestore
+app.use('/api/system', sprint0Router);
 app.use('/api/sprint0', sprint0Router);
 
-// Rutas del Sprint 1 (TS-01 Identidad y Autenticación)
+// Rutas de identidad y usuarios
 app.use('/api/users', userRouter);
 
 // Ruta raíz informativa
@@ -58,8 +59,8 @@ app.get('/', (_req: Request, res: Response) => {
     service: 'Salón de Estudio Colaborativo - Backend API',
     status: 'online',
     docs: '/api-docs',
-    sprint0Endpoint: '/api/sprint0/status',
-    sprint1Endpoints: [
+    statusEndpoint: '/api/system/status',
+    userEndpoints: [
       'GET /api/users/check-username?username=...',
       'GET /api/users/me',
       'POST /api/users/register',

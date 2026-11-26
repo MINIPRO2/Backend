@@ -3,7 +3,6 @@ import { initFirebase } from '../config/firebase';
 export interface Sprint0StatusRecord {
   id: string;
   appName: string;
-  sprint: string;
   message: string;
   accessibilityTarget: string;
   activeRoomsCount: number;
@@ -12,6 +11,19 @@ export interface Sprint0StatusRecord {
 
 const COLLECTION_NAME = 'system_status';
 const DOCUMENT_ID = 'sprint0';
+const DEFAULT_STATUS_MESSAGE =
+  'Conexión activa: Este dato proviene en tiempo real de Cloud Firestore a través de la API.';
+
+function normalizeStatusMessage(rawMessage: unknown): string {
+  if (
+    typeof rawMessage !== 'string' ||
+    !rawMessage.trim() ||
+    /sprint\s*\d+|end-to-end/i.test(rawMessage)
+  ) {
+    return DEFAULT_STATUS_MESSAGE;
+  }
+  return rawMessage;
+}
 
 /**
  * Capa de Acceso a Datos (Repository):
@@ -37,9 +49,7 @@ export class Sprint0Repository {
     if (!snapshot.exists) {
       const initialData: Omit<Sprint0StatusRecord, 'id'> = {
         appName: 'StudyRoom - Salón de Estudio Colaborativo',
-        sprint: 'Conexión Cloud Firestore',
-        message:
-          'Conexión activa: Este dato proviene en tiempo real de Cloud Firestore a través de la API.',
+        message: DEFAULT_STATUS_MESSAGE,
         accessibilityTarget: 'WCAG 2.2 Nivel AA',
         activeRoomsCount: 3,
         updatedAt: new Date().toISOString(),
@@ -48,9 +58,9 @@ export class Sprint0Repository {
       await docRef.set(initialData);
 
       return {
-        source: `Cloud Firestore (${COLLECTION_NAME}/${DOCUMENT_ID})`,
+        source: 'Cloud Firestore',
         record: {
-          id: DOCUMENT_ID,
+          id: 'status',
           ...initialData,
         },
       };
@@ -59,17 +69,12 @@ export class Sprint0Repository {
     const docData = snapshot.data() || {};
 
     return {
-      source: `Cloud Firestore (${COLLECTION_NAME}/${DOCUMENT_ID})`,
+      source: 'Cloud Firestore',
       record: {
-        id: snapshot.id,
+        id: 'status',
         appName:
           docData.appName ?? 'StudyRoom - Salón de Estudio Colaborativo',
-        sprint:
-          docData.sprint ??
-          'Sprint 0: Fundamentación UX y Base Técnica End-to-End',
-        message:
-          docData.message ??
-          'Dato leído en tiempo real desde Cloud Firestore a través de la API.',
+        message: normalizeStatusMessage(docData.message),
         accessibilityTarget:
           docData.accessibilityTarget ?? 'WCAG 2.2 Nivel AA',
         activeRoomsCount:

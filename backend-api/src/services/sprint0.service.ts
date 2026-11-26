@@ -11,7 +11,7 @@ export interface Sprint0StatusResult {
 
 /**
  * Capa de Lógica de Negocio (Service):
- * Coordina la obtención del estado de la base técnica TS-00 y normaliza la respuesta.
+ * Coordina la obtención del estado de conexión del sistema y normaliza la respuesta.
  */
 export class Sprint0Service {
   private readonly repository: Sprint0Repository;

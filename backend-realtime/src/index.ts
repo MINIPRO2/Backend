@@ -9,15 +9,36 @@ dotenv.config();
 const app = express();
 const PORT = Number(process.env.PORT) || 4001;
 
-app.use(cors());
+const rawAllowedOrigins = process.env.CORS_ORIGIN || process.env.ALLOWED_ORIGIN;
+const allowedOrigins = rawAllowedOrigins
+  ? rawAllowedOrigins.split(',').map((origin) => origin.trim())
+  : ['*'];
+
+const corsOriginHandler = (
+  origin: string | undefined,
+  callback: (err: Error | null, allow?: boolean) => void
+) => {
+  if (
+    !origin ||
+    allowedOrigins.includes('*') ||
+    allowedOrigins.includes(origin)
+  ) {
+    callback(null, true);
+  } else {
+    callback(null, false);
+  }
+};
+
+app.use(cors({ origin: corsOriginHandler, credentials: true }));
 app.use(express.json());
 
 const httpServer = http.createServer(app);
 
 const io = new Server(httpServer, {
   cors: {
-    origin: '*',
+    origin: corsOriginHandler,
     methods: ['GET', 'POST'],
+    credentials: true,
   },
 });
 

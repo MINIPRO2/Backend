@@ -25,7 +25,7 @@ function handleControllerError(err: unknown, res: Response) {
   }
 
   if (err instanceof UsernameConflictError) {
-    return res.status(400).json({
+    return res.status(409).json({
       ok: false,
       field: err.field,
       error: err.message,
@@ -33,7 +33,7 @@ function handleControllerError(err: unknown, res: Response) {
   }
 
   if (err instanceof EmailConflictError) {
-    return res.status(400).json({
+    return res.status(409).json({
       ok: false,
       field: err.field,
       error: err.message,
@@ -118,31 +118,6 @@ router.post('/auth/login', async (req: Request, res: Response) => {
       email: profile.email,
       name: `${profile.firstName} ${profile.lastName}`.trim(),
       provider: profile.provider,
-    });
-
-    return res.status(200).json({
-      ok: true,
-      token,
-      requiresUsername: profile.requiresUsername,
-      data: profile,
-    });
-  } catch (err) {
-    return handleControllerError(err, res);
-  }
-});
-
-/**
- * POST /api/users/auth/google
- * Acceso con Google sincronizando perfil en Firestore y obligando a elegir username si es nuevo (US-02).
- */
-router.post('/auth/google', async (req: Request, res: Response) => {
-  try {
-    const profile = await userService.syncGoogleViaBackendAuth(req.body || {});
-    const token = createBackendSessionToken({
-      uid: profile.uid,
-      email: profile.email,
-      name: `${profile.firstName} ${profile.lastName}`.trim(),
-      provider: 'google',
     });
 
     return res.status(200).json({
@@ -262,6 +237,32 @@ router.put(
       return res.status(200).json({
         ok: true,
         message: 'Nombre de usuario guardado correctamente.',
+        data: profile,
+      });
+    } catch (err) {
+      return handleControllerError(err, res);
+    }
+  }
+);
+
+/**
+ * PUT /api/users/profile
+ * Ruta privada (TS-01): Actualiza nombres, apellidos, avatar y nombre de usuario único validado en servidor.
+ */
+router.put(
+  '/profile',
+  verifyAuthToken,
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const profile = await userService.updateProfile({
+        uid: req.user!.uid,
+        emailFromToken: req.user!.email,
+        body: req.body || {},
+      });
+
+      return res.status(200).json({
+        ok: true,
+        message: 'Perfil actualizado correctamente.',
         data: profile,
       });
     } catch (err) {

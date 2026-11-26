@@ -117,13 +117,13 @@ export const swaggerSpec = {
         },
       },
     },
-    '/api/sprint0/status': {
+    '/api/system/status': {
       get: {
         tags: ['Estado del Sistema y Firestore'],
         summary:
-          'Lee el documento de estado end-to-end desde Cloud Firestore',
+          'Lee el documento de estado de conexión desde Cloud Firestore',
         description:
-          'Consulta la colección `system_status` en Cloud Firestore. Si el documento aún no existe, lo inicializa automáticamente para facilitar la validación end-to-end.',
+          'Consulta la colección `system_status` en Cloud Firestore. Si el documento aún no existe, lo inicializa automáticamente.',
         responses: {
           '200': {
             description: 'Dato leído exitosamente desde Firestore',
@@ -140,20 +140,15 @@ export const swaggerSpec = {
                     data: {
                       type: 'object',
                       properties: {
-                        id: { type: 'string', example: 'sprint0' },
+                        id: { type: 'string', example: 'status' },
                         appName: {
                           type: 'string',
                           example: 'Salón de Estudio Colaborativo en Tiempo Real',
                         },
-                        sprint: {
-                          type: 'string',
-                          example:
-                            'Estado activo',
-                        },
                         message: {
                           type: 'string',
                           example:
-                            'Conexión End-to-End verificada: Frontend (React) -> Backend API (Express) -> Cloud Firestore.',
+                            'Conexión activa: Este dato proviene en tiempo real de Cloud Firestore a través de la API.',
                         },
                         accessibilityTarget: {
                           type: 'string',
@@ -313,8 +308,7 @@ export const swaggerSpec = {
             },
           },
           '400': {
-            description:
-              'Datos inválidos o nombre de usuario ya ocupado en el servidor',
+            description: 'Datos inválidos o formato incorrecto',
             content: {
               'application/json': {
                 schema: { $ref: '#/components/schemas/ErrorResponse' },
@@ -326,6 +320,15 @@ export const swaggerSpec = {
             content: {
               'application/json': {
                 schema: { $ref: '#/components/schemas/UnauthorizedResponse' },
+              },
+            },
+          },
+          '409': {
+            description:
+              'Nombre de usuario o correo ya registrado en el servidor',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
               },
             },
           },
@@ -425,7 +428,7 @@ export const swaggerSpec = {
             },
           },
           '400': {
-            description: 'Username ocupado o con formato inválido',
+            description: 'Formato de nombre de usuario inválido',
             content: {
               'application/json': {
                 schema: { $ref: '#/components/schemas/ErrorResponse' },
@@ -434,6 +437,168 @@ export const swaggerSpec = {
           },
           '401': {
             description: 'No autorizado',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/UnauthorizedResponse' },
+              },
+            },
+          },
+          '409': {
+            description: 'El nombre de usuario ya está ocupado en el servidor',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
+        },
+      },
+    },
+    '/api/users/profile': {
+      put: {
+        tags: ['Identidad y Autenticación'],
+        summary:
+          'Actualiza nombres, apellidos, avatar y nombre de usuario único del perfil autenticado',
+        security: [{ bearerAuth: [] }],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                required: ['firstName', 'lastName', 'username'],
+                properties: {
+                  firstName: { type: 'string', example: 'Santiago' },
+                  lastName: { type: 'string', example: 'Martínez' },
+                  username: { type: 'string', example: 'santi.martinez' },
+                  avatar: { type: 'string', example: 'SM' },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          '200': {
+            description: 'Perfil actualizado correctamente en Firestore',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    ok: { type: 'boolean', example: true },
+                    message: {
+                      type: 'string',
+                      example: 'Perfil actualizado correctamente.',
+                    },
+                    data: { $ref: '#/components/schemas/UserProfile' },
+                  },
+                },
+              },
+            },
+          },
+          '400': {
+            description: 'Datos inválidos',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
+          '401': {
+            description: 'No autorizado',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/UnauthorizedResponse' },
+              },
+            },
+          },
+          '409': {
+            description: 'El nombre de usuario ya está ocupado en el servidor',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
+        },
+      },
+    },
+    '/api/users/auth/register': {
+      post: {
+        tags: ['Identidad y Autenticación'],
+        summary:
+          'Registro manual de respaldo mediante Firebase Admin SDK y Firestore',
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                required: ['firstName', 'lastName', 'username', 'email', 'password'],
+                properties: {
+                  firstName: { type: 'string', example: 'Santiago' },
+                  lastName: { type: 'string', example: 'Martínez' },
+                  username: { type: 'string', example: 'santi.martinez' },
+                  email: { type: 'string', example: 'ejemplo@correo.com' },
+                  password: { type: 'string', example: 'Estudio2026' },
+                  avatar: { type: 'string', example: 'SM' },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          '201': { description: 'Cuenta creada exitosamente con token de sesión' },
+          '400': {
+            description: 'Datos de registro inválidos',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
+          '409': {
+            description: 'Correo o nombre de usuario ya registrado',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
+        },
+      },
+    },
+    '/api/users/auth/login': {
+      post: {
+        tags: ['Identidad y Autenticación'],
+        summary: 'Inicio de sesión manual de respaldo verificando credenciales en el servidor',
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                required: ['email', 'password'],
+                properties: {
+                  email: { type: 'string', example: 'ejemplo@correo.com' },
+                  password: { type: 'string', example: 'Estudio2026' },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          '200': { description: 'Sesión iniciada correctamente' },
+          '400': {
+            description: 'Datos faltantes o correo con formato inválido',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
+          '401': {
+            description: 'Correo o contraseña incorrectos',
             content: {
               'application/json': {
                 schema: { $ref: '#/components/schemas/UnauthorizedResponse' },
