@@ -19,7 +19,10 @@ services:
     container_name: studyroom-backend-realtime
     ports:
       - "4001:4001"
+    env_file:
+      - ./backend-api/.env
+      - ./backend-realtime/.env
     environment:
       - PORT=4001
-      - ALLOWED_ORIGIN=http://localhost:5173
+      - CORS_ORIGIN=http://localhost:5173
     restart: unless-stopped
