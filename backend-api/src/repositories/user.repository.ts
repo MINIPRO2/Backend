@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import admin from 'firebase-admin';
 import { initFirebase } from '../config/firebase';
 
 export interface UserProfileRecord {
@@ -35,8 +36,24 @@ export class EmailConflictError extends Error {
   }
 }
 
+export class UserNotFoundError extends Error {
+  constructor(message = 'No se encontró tu perfil en StudyRoom.') {
+    super(message);
+    this.name = 'UserNotFoundError';
+  }
+}
+
 const USERS_COLLECTION = 'users';
 const USERNAMES_COLLECTION = 'usernames';
+const ROOMS_COLLECTION = 'rooms';
+const MESSAGES_COLLECTION = 'messages';
+const MAX_BATCH_OPERATIONS = 450;
+
+export interface AccountDeletionSummary {
+  usernameReleased: string | null;
+  deletedRoomsCount: number;
+  anonymizedMessagesCount: number;
+}
 
 export function hashPassword(password: string): string {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -93,6 +110,215 @@ export class UserRepository {
     return this.mapDocToProfile(uid, data);
   }
 
+  async deleteAccountCascade(uid: string): Promise<AccountDeletionSummary> {
+    const db = this.getFirestore();
+    const now = new Date().toISOString();
+
+    type BatchOp =
+      | { type: 'delete'; ref: FirebaseFirestore.DocumentReference }
+      | {
+          type: 'update';
+          ref: FirebaseFirestore.DocumentReference;
+          data: FirebaseFirestore.UpdateData<FirebaseFirestore.DocumentData>;
+        };
+
+    const operations: BatchOp[] = [];
+    const deletedPaths = new Set<string>();
+    const anonymizedPaths = new Set<string>();
+
+    const queueDelete = (ref: FirebaseFirestore.DocumentReference) => {
+      if (deletedPaths.has(ref.path)) return;
+      deletedPaths.add(ref.path);
+      operations.push({ type: 'delete', ref });
+    };
+
+    const queueAnonymizeMessage = (ref: FirebaseFirestore.DocumentReference) => {
+      if (deletedPaths.has(ref.path) || anonymizedPaths.has(ref.path)) return;
+      anonymizedPaths.add(ref.path);
+      operations.push({
+        type: 'update',
+        ref,
+        data: {
+          senderId: null,
+          userId: null,
+          senderName: 'Usuario eliminado',
+          senderUsername: null,
+          senderAvatar: null,
+          authorDeleted: true,
+          updatedAt: now,
+        },
+      });
+    };
+
+    // 1. Leer perfil actual y liberar reserva(s) de username
+    const userRef = db.collection(USERS_COLLECTION).doc(uid);
+    const [userSnap, ownedUsernamesSnap] = await Promise.all([
+      userRef.get(),
+      db.collection(USERNAMES_COLLECTION).where('uid', '==', uid).get(),
+    ]);
+
+    let usernameReleased: string | null = null;
+    if (userSnap.exists) {
+      const data = userSnap.data() || {};
+      const rawUsername =
+        typeof data.username === 'string' && data.username.trim()
+          ? data.username.trim()
+          : null;
+      const usernameLower =
+        typeof data.usernameLower === 'string' && data.usernameLower.trim()
+          ? data.usernameLower.trim().toLowerCase()
+          : rawUsername
+            ? rawUsername.toLowerCase()
+            : null;
+
+      if (usernameLower) {
+        usernameReleased = rawUsername || usernameLower;
+        queueDelete(db.collection(USERNAMES_COLLECTION).doc(usernameLower));
+      }
+    }
+
+    for (const usernameDoc of ownedUsernamesSnap.docs) {
+      if (!usernameReleased) {
+        const storedUsername = usernameDoc.data()?.username;
+        usernameReleased =
+          typeof storedUsername === 'string' && storedUsername.trim()
+            ? storedUsername.trim()
+            : usernameDoc.id;
+      }
+      queueDelete(usernameDoc.ref);
+    }
+
+    // 2. Eliminar salas creadas por el usuario (hostId == uid), sus subcolecciones y sus mensajes
+    const hostedRoomsSnap = await db
+      .collection(ROOMS_COLLECTION)
+      .where('hostId', '==', uid)
+      .get();
+
+    const deletedRoomIds = new Set<string>();
+    for (const roomDoc of hostedRoomsSnap.docs) {
+      deletedRoomIds.add(roomDoc.id);
+
+      const subcollections = await roomDoc.ref.listCollections();
+      for (const subcol of subcollections) {
+        const subDocsSnap = await subcol.get();
+        for (const subDoc of subDocsSnap.docs) {
+          queueDelete(subDoc.ref);
+        }
+      }
+
+      const topLevelRoomMessagesSnap = await db
+        .collection(MESSAGES_COLLECTION)
+        .where('roomId', '==', roomDoc.id)
+        .get();
+      for (const msgDoc of topLevelRoomMessagesSnap.docs) {
+        queueDelete(msgDoc.ref);
+      }
+
+      queueDelete(roomDoc.ref);
+    }
+
+    // 3. Anonimizar mensajes previos del usuario en otras salas (colección raíz y subcolecciones)
+    const [messagesBySenderSnap, messagesByUserSnap] = await Promise.all([
+      db.collection(MESSAGES_COLLECTION).where('senderId', '==', uid).get(),
+      db.collection(MESSAGES_COLLECTION).where('userId', '==', uid).get(),
+    ]);
+
+    for (const msgDoc of [
+      ...messagesBySenderSnap.docs,
+      ...messagesByUserSnap.docs,
+    ]) {
+      queueAnonymizeMessage(msgDoc.ref);
+    }
+
+    try {
+      const subcolMessagesSnap = await db
+        .collectionGroup(MESSAGES_COLLECTION)
+        .where('senderId', '==', uid)
+        .get();
+      for (const msgDoc of subcolMessagesSnap.docs) {
+        queueAnonymizeMessage(msgDoc.ref);
+      }
+    } catch {
+      // Si no existe índice de collectionGroup para subcolecciones de mensajes aún, se continúa sin bloquear
+    }
+
+    // 4. Limpiar membresías/participaciones del usuario en salas de otros anfitriones
+    const [participantRoomsSnap, memberRoomsSnap] = await Promise.all([
+      db
+        .collection(ROOMS_COLLECTION)
+        .where('participantIds', 'array-contains', uid)
+        .get(),
+      db
+        .collection(ROOMS_COLLECTION)
+        .where('memberIds', 'array-contains', uid)
+        .get(),
+    ]);
+
+    const cleanedOtherRoomIds = new Set<string>();
+    for (const roomDoc of participantRoomsSnap.docs) {
+      if (deletedRoomIds.has(roomDoc.id)) continue;
+      cleanedOtherRoomIds.add(roomDoc.id);
+      operations.push({
+        type: 'update',
+        ref: roomDoc.ref,
+        data: {
+          participantIds: admin.firestore.FieldValue.arrayRemove(uid),
+          updatedAt: now,
+        },
+      });
+    }
+
+    for (const roomDoc of memberRoomsSnap.docs) {
+      if (deletedRoomIds.has(roomDoc.id)) continue;
+      cleanedOtherRoomIds.add(roomDoc.id);
+      operations.push({
+        type: 'update',
+        ref: roomDoc.ref,
+        data: {
+          memberIds: admin.firestore.FieldValue.arrayRemove(uid),
+          updatedAt: now,
+        },
+      });
+    }
+
+    for (const otherRoomId of cleanedOtherRoomIds) {
+      const participantDocRef = db
+        .collection(ROOMS_COLLECTION)
+        .doc(otherRoomId)
+        .collection('participants')
+        .doc(uid);
+      const participantSnap = await participantDocRef.get();
+      if (participantSnap.exists) {
+        queueDelete(participantDocRef);
+      }
+    }
+
+    // 5. Eliminar documento del perfil users/{uid}
+    if (userSnap.exists) {
+      queueDelete(userRef);
+    }
+
+    // 6. Ejecutar todas las operaciones en WriteBatch en lotes seguros (<= 450 ops)
+    for (let i = 0; i < operations.length; i += MAX_BATCH_OPERATIONS) {
+      const chunk = operations.slice(i, i + MAX_BATCH_OPERATIONS);
+      const batch = db.batch();
+      for (const op of chunk) {
+        if (op.type === 'delete') {
+          batch.delete(op.ref);
+        } else {
+          batch.update(op.ref, op.data);
+        }
+      }
+      await batch.commit();
+    }
+
+    return {
+      usernameReleased,
+      deletedRoomsCount: deletedRoomIds.size,
+      anonymizedMessagesCount: anonymizedPaths.size,
+    };
+  }
+
   async findByEmailWithCredentials(email: string): Promise<{
     profile: UserProfileRecord;
     passwordHash?: string;
@@ -139,6 +365,28 @@ export class UserRepository {
     const querySnap = await db
       .collection(USERS_COLLECTION)
       .where('usernameLower', '==', usernameLower)
+      .limit(1)
+      .get();
+
+    if (!querySnap.empty) {
+      const existingDoc = querySnap.docs[0];
+      if (!excludeUid || existingDoc.id !== excludeUid) {
+        return false;
+      }
+    }
+
+    return true;
+  }
+
+  async isEmailAvailable(
+    emailLower: string,
+    excludeUid?: string
+  ): Promise<boolean> {
+    const db = this.getFirestore();
+    const normalizedEmail = emailLower.trim().toLowerCase();
+    const querySnap = await db
+      .collection(USERS_COLLECTION)
+      .where('email', '==', normalizedEmail)
       .limit(1)
       .get();
 
@@ -396,7 +644,100 @@ export class UserRepository {
     usernameLower: string;
     email: string;
   }): Promise<UserProfileRecord> {
-    return this.assignUniqueUsername(input);
+    const db = this.getFirestore();
+    const now = new Date().toISOString();
+    const normalizedEmail = input.email.trim().toLowerCase();
+
+    const userRef = db.collection(USERS_COLLECTION).doc(input.uid);
+    const usernameRef = db
+      .collection(USERNAMES_COLLECTION)
+      .doc(input.usernameLower);
+
+    return db.runTransaction(async (tx) => {
+      const [userSnap, usernameSnap, duplicateUsernameSnap, duplicateEmailSnap] =
+        await Promise.all([
+          tx.get(userRef),
+          tx.get(usernameRef),
+          tx.get(
+            db
+              .collection(USERS_COLLECTION)
+              .where('usernameLower', '==', input.usernameLower)
+              .limit(1)
+          ),
+          tx.get(
+            db
+              .collection(USERS_COLLECTION)
+              .where('email', '==', normalizedEmail)
+              .limit(1)
+          ),
+        ]);
+
+      if (!userSnap.exists) {
+        throw new UserNotFoundError();
+      }
+
+      if (usernameSnap.exists && usernameSnap.data()?.uid !== input.uid) {
+        throw new UsernameConflictError();
+      }
+
+      if (
+        !duplicateUsernameSnap.empty &&
+        duplicateUsernameSnap.docs[0].id !== input.uid
+      ) {
+        throw new UsernameConflictError();
+      }
+
+      if (
+        !duplicateEmailSnap.empty &&
+        duplicateEmailSnap.docs[0].id !== input.uid
+      ) {
+        throw new EmailConflictError(
+          'Este correo ya está registrado por otro usuario. Usa un correo diferente.'
+        );
+      }
+
+      const existingData = userSnap.data() || {};
+      const previousUsernameLower = existingData.usernameLower as
+        | string
+        | null
+        | undefined;
+
+      if (
+        previousUsernameLower &&
+        previousUsernameLower !== input.usernameLower
+      ) {
+        const oldUsernameRef = db
+          .collection(USERNAMES_COLLECTION)
+          .doc(previousUsernameLower);
+        tx.delete(oldUsernameRef);
+      }
+
+      const record: UserProfileRecord = {
+        uid: input.uid,
+        firstName: input.firstName,
+        lastName: input.lastName,
+        username: input.username,
+        usernameLower: input.usernameLower,
+        email: normalizedEmail,
+        avatar: input.avatar,
+        provider: existingData.provider === 'google' ? 'google' : 'password',
+        requiresUsername: false,
+        createdAt:
+          typeof existingData.createdAt === 'string'
+            ? existingData.createdAt
+            : now,
+        updatedAt: now,
+      };
+
+      tx.set(userRef, record, { merge: true });
+      tx.set(usernameRef, {
+        uid: input.uid,
+        username: input.username,
+        updatedAt: now,
+      });
+
+      return record;
+    });
   }
 
   private mapDocToProfile(

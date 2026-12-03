@@ -9,7 +9,9 @@ import {
   ValidationError,
   UsernameConflictError,
   EmailConflictError,
+  UserNotFoundError,
   InvalidCredentialsError,
+  ReauthenticationRequiredError,
 } from '../services/user.service';
 
 const router = Router();
@@ -20,6 +22,7 @@ function handleControllerError(err: unknown, res: Response) {
     return res.status(400).json({
       ok: false,
       field: err.field,
+      ...(err.fields ? { fields: err.fields } : {}),
       error: err.message,
     });
   }
@@ -40,6 +43,21 @@ function handleControllerError(err: unknown, res: Response) {
     });
   }
 
+  if (err instanceof UserNotFoundError) {
+    return res.status(404).json({
+      ok: false,
+      error: err.message,
+    });
+  }
+
+  if (err instanceof ReauthenticationRequiredError) {
+    return res.status(401).json({
+      ok: false,
+      code: err.code,
+      error: err.message,
+    });
+  }
+
   if (err instanceof InvalidCredentialsError) {
     return res.status(401).json({
       ok: false,
@@ -52,6 +70,42 @@ function handleControllerError(err: unknown, res: Response) {
     error:
       'Ocurrió un inconveniente en el servidor al procesar tu solicitud. Inténtalo de nuevo en unos segundos.',
   });
+}
+
+async function handleProfileUpdate(
+  req: AuthenticatedRequest,
+  res: Response,
+  options: { partial: boolean; requireEmail: boolean }
+) {
+  try {
+    const profile = await userService.updateProfile({
+      uid: req.user!.uid,
+      emailFromToken: req.user!.email,
+      body: req.body || {},
+      partial: options.partial,
+      requireEmail: options.requireEmail,
+    });
+
+    const rawAuth = req.headers.authorization || '';
+    const isBackendSessionToken = rawAuth.startsWith('Bearer sr1.');
+    const refreshedToken = isBackendSessionToken
+      ? createBackendSessionToken({
+          uid: profile.uid,
+          email: profile.email,
+          name: `${profile.firstName} ${profile.lastName}`.trim(),
+          provider: profile.provider,
+        })
+      : undefined;
+
+    return res.status(200).json({
+      ok: true,
+      message: 'Perfil actualizado correctamente',
+      ...(refreshedToken ? { token: refreshedToken } : {}),
+      data: profile,
+    });
+  } catch (err) {
+    return handleControllerError(err, res);
+  }
 }
 
 /**
@@ -246,28 +300,71 @@ router.put(
 );
 
 /**
+ * PUT /api/users/me
+ * Ruta privada (US-04): Actualiza nombres, apellidos, avatar, username y correo del perfil autenticado.
+ */
+router.put(
+  '/me',
+  verifyAuthToken,
+  async (req: AuthenticatedRequest, res: Response) => {
+    return handleProfileUpdate(req, res, {
+      partial: false,
+      requireEmail: true,
+    });
+  }
+);
+
+/**
+ * PATCH /api/users/me
+ * Ruta privada (US-04): Actualización parcial de datos del perfil autenticado.
+ */
+router.patch(
+  '/me',
+  verifyAuthToken,
+  async (req: AuthenticatedRequest, res: Response) => {
+    return handleProfileUpdate(req, res, {
+      partial: true,
+      requireEmail: false,
+    });
+  }
+);
+
+/**
+ * DELETE /api/users/me
+ * Ruta privada (US-05): Elimina en cascada el username, salas propias, referencias en mensajes,
+ * el documento users/{uid} en Firestore y la cuenta definitiva en Firebase Authentication.
+ */
+router.delete(
+  '/me',
+  verifyAuthToken,
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const uid = req.user!.uid;
+      const summary = await userService.deleteMyAccount(uid);
+
+      return res.status(200).json({
+        ok: true,
+        message: 'Cuenta eliminada definitivamente',
+        summary,
+      });
+    } catch (err) {
+      return handleControllerError(err, res);
+    }
+  }
+);
+
+/**
  * PUT /api/users/profile
- * Ruta privada (TS-01): Actualiza nombres, apellidos, avatar y nombre de usuario único validado en servidor.
+ * Alias compatible (TS-01 / US-04): Actualiza nombres, apellidos, avatar, username y correo del perfil autenticado.
  */
 router.put(
   '/profile',
   verifyAuthToken,
   async (req: AuthenticatedRequest, res: Response) => {
-    try {
-      const profile = await userService.updateProfile({
-        uid: req.user!.uid,
-        emailFromToken: req.user!.email,
-        body: req.body || {},
-      });
-
-      return res.status(200).json({
-        ok: true,
-        message: 'Perfil actualizado correctamente.',
-        data: profile,
-      });
-    } catch (err) {
-      return handleControllerError(err, res);
-    }
+    return handleProfileUpdate(req, res, {
+      partial: false,
+      requireEmail: false,
+    });
   }
 );
 

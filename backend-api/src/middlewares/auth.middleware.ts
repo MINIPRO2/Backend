@@ -123,9 +123,11 @@ export async function verifyAuthToken(
       provider: decoded.firebase?.sign_in_provider || 'password',
     };
     return next();
-  } catch {
+  } catch (err: unknown) {
+    const code = (err as { code?: string })?.code;
     return res.status(401).json({
       ok: false,
+      ...(code ? { code } : {}),
       error:
         'No autorizado. Tu sesión expiró o no es válida. Por favor, inicia sesión de nuevo.',
     });
