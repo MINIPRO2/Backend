@@ -3,18 +3,26 @@ import { initFirebase } from '../config/firebase';
 import {
   UserRepository,
   UserProfileRecord,
+  AccountDeletionSummary,
   UsernameConflictError,
   EmailConflictError,
+  UserNotFoundError,
   hashPassword,
   verifyPassword,
 } from '../repositories/user.repository';
 
 export class ValidationError extends Error {
   public readonly field?: string;
-  constructor(message: string, field?: string) {
+  public readonly fields?: Record<string, string>;
+  constructor(
+    message: string,
+    field?: string,
+    fields?: Record<string, string>
+  ) {
     super(message);
     this.name = 'ValidationError';
     this.field = field;
+    this.fields = fields;
   }
 }
 
@@ -25,8 +33,22 @@ export class InvalidCredentialsError extends Error {
   }
 }
 
+export class ReauthenticationRequiredError extends Error {
+  public readonly code = 'auth/requires-recent-login';
+  constructor(
+    message = 'Por seguridad, cierra sesión y vuelve a ingresar antes de eliminar tu cuenta.'
+  ) {
+    super(message);
+    this.name = 'ReauthenticationRequiredError';
+  }
+}
+
 const USERNAME_REGEX = /^[a-zA-Z0-9._-]{3,20}$/;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const NAME_MIN_LENGTH = 2;
+const NAME_MAX_LENGTH = 60;
+const EMAIL_MAX_LENGTH = 254;
+const AVATAR_MAX_LENGTH = 500;
 
 /**
  * Capa de Lógica de Negocio (Service) - TS-01:
@@ -373,52 +395,297 @@ export class UserService {
     });
   }
 
+  private validateProfileAvatar(rawAvatar: unknown): {
+    value: string;
+    error?: string;
+  } {
+    const avatar = typeof rawAvatar === 'string' ? rawAvatar.trim() : '';
+    if (!avatar) {
+      return { value: '' };
+    }
+    if (avatar.length > AVATAR_MAX_LENGTH) {
+      return {
+        value: avatar,
+        error: `El avatar no puede superar los ${AVATAR_MAX_LENGTH} caracteres.`,
+      };
+    }
+    if (
+      /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(avatar) ||
+      avatar.includes('://')
+    ) {
+      try {
+        const parsed = new URL(avatar);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          return {
+            value: avatar,
+            error:
+              'Ingresa una URL de imagen válida que comience con https:// o http://.',
+          };
+        }
+      } catch {
+        return {
+          value: avatar,
+          error:
+            'Ingresa una URL de imagen válida que comience con https:// o http://.',
+        };
+      }
+    }
+    return { value: avatar };
+  }
+
   async updateProfile(params: {
     uid: string;
     emailFromToken: string;
     body: Record<string, unknown>;
+    partial?: boolean;
+    requireEmail?: boolean;
   }): Promise<UserProfileRecord> {
-    const firstName = String(
-      params.body.firstName ?? params.body.nombres ?? ''
-    ).trim();
-    const lastName = String(
-      params.body.lastName ?? params.body.apellidos ?? ''
-    ).trim();
-    const avatar = String(
-      params.body.avatar ?? params.body.avatarUrl ?? ''
-    ).trim();
+    const existingProfile = await this.repository.findByUid(params.uid);
+    if (!existingProfile) {
+      throw new UserNotFoundError();
+    }
+
+    const isPartial = Boolean(params.partial);
+    const hasFirstName =
+      params.body.firstName !== undefined || params.body.nombres !== undefined;
+    const hasLastName =
+      params.body.lastName !== undefined || params.body.apellidos !== undefined;
+    const hasUsername = params.body.username !== undefined;
+    const hasEmail =
+      params.body.email !== undefined || params.body.correo !== undefined;
+    const hasAvatar =
+      params.body.avatar !== undefined || params.body.avatarUrl !== undefined;
+
+    const rawFirstName =
+      hasFirstName || !isPartial
+        ? params.body.firstName ?? params.body.nombres ?? ''
+        : existingProfile.firstName;
+    const rawLastName =
+      hasLastName || !isPartial
+        ? params.body.lastName ?? params.body.apellidos ?? ''
+        : existingProfile.lastName;
+    const rawUsername =
+      hasUsername || !isPartial
+        ? params.body.username
+        : existingProfile.username;
+    const rawEmail =
+      hasEmail || (!isPartial && params.requireEmail)
+        ? params.body.email ?? params.body.correo ?? ''
+        : existingProfile.email || params.emailFromToken;
+    const rawAvatar =
+      hasAvatar
+        ? params.body.avatar ?? params.body.avatarUrl ?? ''
+        : existingProfile.avatar;
+
+    const firstName =
+      typeof rawFirstName === 'string' ? rawFirstName.trim() : '';
+    const lastName = typeof rawLastName === 'string' ? rawLastName.trim() : '';
+    const normalizedEmail =
+      typeof rawEmail === 'string' ? rawEmail.trim().toLowerCase() : '';
+
+    const fieldErrors: Record<string, string> = {};
 
     if (!firstName) {
-      throw new ValidationError(
-        'Por favor ingresa tus nombres.',
-        'firstName'
-      );
+      fieldErrors.firstName = 'Por favor ingresa tus nombres.';
+    } else if (
+      firstName.length < NAME_MIN_LENGTH ||
+      firstName.length > NAME_MAX_LENGTH
+    ) {
+      fieldErrors.firstName = `Tus nombres deben tener entre ${NAME_MIN_LENGTH} y ${NAME_MAX_LENGTH} caracteres.`;
     }
 
     if (!lastName) {
-      throw new ValidationError(
-        'Por favor ingresa tus apellidos.',
-        'lastName'
+      fieldErrors.lastName = 'Por favor ingresa tus apellidos.';
+    } else if (
+      lastName.length < NAME_MIN_LENGTH ||
+      lastName.length > NAME_MAX_LENGTH
+    ) {
+      fieldErrors.lastName = `Tus apellidos deben tener entre ${NAME_MIN_LENGTH} y ${NAME_MAX_LENGTH} caracteres.`;
+    }
+
+    let username = '';
+    let usernameLower = '';
+    try {
+      const validatedUsername = this.validateUsernameFormat(rawUsername);
+      username = validatedUsername.username;
+      usernameLower = validatedUsername.usernameLower;
+    } catch (err) {
+      if (err instanceof ValidationError) {
+        fieldErrors.username = err.message;
+      } else {
+        throw err;
+      }
+    }
+
+    if (!normalizedEmail) {
+      fieldErrors.email = 'Por favor ingresa tu correo electrónico.';
+    } else if (
+      normalizedEmail.length > EMAIL_MAX_LENGTH ||
+      !EMAIL_REGEX.test(normalizedEmail)
+    ) {
+      fieldErrors.email =
+        'Escribe un correo válido (ejemplo: ejemplo@correo.com).';
+    }
+
+    const validatedAvatar = this.validateProfileAvatar(rawAvatar);
+    if (validatedAvatar.error) {
+      fieldErrors.avatar = validatedAvatar.error;
+    }
+
+    const errorEntries = Object.entries(fieldErrors);
+    if (errorEntries.length > 0) {
+      const [firstField, firstMessage] = errorEntries[0];
+      throw new ValidationError(firstMessage, firstField, fieldErrors);
+    }
+
+    const resolvedAvatar =
+      validatedAvatar.value ||
+      `${firstName.charAt(0)}${lastName.charAt(0)}`.toUpperCase() ||
+      'SR';
+
+    const emailChanged =
+      normalizedEmail !== (existingProfile.email || '').trim().toLowerCase();
+    const usernameChanged =
+      usernameLower !== (existingProfile.usernameLower || '').toLowerCase();
+
+    if (usernameChanged) {
+      const isUsernameFree = await this.repository.isUsernameAvailable(
+        usernameLower,
+        params.uid
+      );
+      if (!isUsernameFree) {
+        throw new UsernameConflictError(
+          'Este nombre de usuario ya está ocupado. Elige otro diferente.'
+        );
+      }
+    }
+
+    const { auth } = initFirebase();
+
+    if (emailChanged) {
+      const isEmailFreeInDb = await this.repository.isEmailAvailable(
+        normalizedEmail,
+        params.uid
+      );
+      if (!isEmailFreeInDb) {
+        throw new EmailConflictError(
+          'Este correo ya está registrado por otro usuario. Usa un correo diferente.'
+        );
+      }
+
+      if (auth) {
+        try {
+          const authUserByEmail = await auth.getUserByEmail(normalizedEmail);
+          if (authUserByEmail && authUserByEmail.uid !== params.uid) {
+            throw new EmailConflictError(
+              'Este correo ya está registrado por otro usuario. Usa un correo diferente.'
+            );
+          }
+        } catch (err: unknown) {
+          if (err instanceof EmailConflictError) {
+            throw err;
+          }
+          const code = (err as { code?: string })?.code || '';
+          if (code !== 'auth/user-not-found') {
+            throw err;
+          }
+        }
+      }
+    }
+
+    const nextDisplayName = `${firstName} ${lastName}`.trim();
+    const prevDisplayName =
+      `${existingProfile.firstName} ${existingProfile.lastName}`.trim();
+    const displayNameChanged = nextDisplayName !== prevDisplayName;
+
+    let authEmailUpdated = false;
+    let authDisplayNameUpdated = false;
+
+    if (auth && (emailChanged || displayNameChanged)) {
+      const updatePayload: { email?: string; displayName?: string } = {};
+      if (emailChanged) {
+        updatePayload.email = normalizedEmail;
+      }
+      if (displayNameChanged) {
+        updatePayload.displayName = nextDisplayName;
+      }
+
+      try {
+        await auth.updateUser(params.uid, updatePayload);
+        authEmailUpdated = emailChanged;
+        authDisplayNameUpdated = displayNameChanged;
+      } catch (err: unknown) {
+        const code = (err as { code?: string })?.code || '';
+        if (code === 'auth/email-already-exists') {
+          throw new EmailConflictError(
+            'Este correo ya está registrado por otro usuario. Usa un correo diferente.'
+          );
+        }
+        if (code === 'auth/invalid-email') {
+          throw new ValidationError(
+            'Escribe un correo válido (ejemplo: ejemplo@correo.com).',
+            'email',
+            { email: 'Escribe un correo válido (ejemplo: ejemplo@correo.com).' }
+          );
+        }
+        if (code !== 'auth/user-not-found') {
+          throw err;
+        }
+      }
+    }
+
+    try {
+      return await this.repository.updateProfile({
+        uid: params.uid,
+        firstName,
+        lastName,
+        avatar: resolvedAvatar,
+        username,
+        usernameLower,
+        email: normalizedEmail,
+      });
+    } catch (firestoreErr) {
+      if (auth && (authEmailUpdated || authDisplayNameUpdated)) {
+        const rollbackPayload: { email?: string; displayName?: string } = {};
+        if (authEmailUpdated && existingProfile.email) {
+          rollbackPayload.email = existingProfile.email;
+        }
+        if (authDisplayNameUpdated) {
+          rollbackPayload.displayName = prevDisplayName;
+        }
+        await auth.updateUser(params.uid, rollbackPayload).catch(() => {});
+      }
+      throw firestoreErr;
+    }
+  }
+
+  async deleteMyAccount(uid: string): Promise<AccountDeletionSummary> {
+    const { db, auth, error } = initFirebase();
+    if (!db || !auth || error) {
+      throw new Error(
+        error ||
+          'No fue posible conectar con los servicios de autenticación y base de datos.'
       );
     }
 
-    const { username, usernameLower } = this.validateUsernameFormat(
-      params.body.username
-    );
+    // Paso 1 y 2: Liberar username, limpiar salas/mensajes asociados y borrar users/{uid} en Firestore
+    const summary = await this.repository.deleteAccountCascade(uid);
 
-    const resolvedAvatar =
-      avatar || `${firstName.charAt(0)}${lastName.charAt(0)}`.toUpperCase();
+    // Paso 3: Eliminar definitivamente el usuario en Firebase Authentication
+    try {
+      await auth.deleteUser(uid);
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/requires-recent-login') {
+        throw new ReauthenticationRequiredError();
+      }
+      if (code !== 'auth/user-not-found') {
+        throw err;
+      }
+    }
 
-    return this.repository.updateProfile({
-      uid: params.uid,
-      firstName,
-      lastName,
-      avatar: resolvedAvatar,
-      username,
-      usernameLower,
-      email: params.emailFromToken,
-    });
+    return summary;
   }
 }
 
-export { UsernameConflictError, EmailConflictError };
+export { UsernameConflictError, EmailConflictError, UserNotFoundError };
