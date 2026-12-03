@@ -5,6 +5,7 @@ import swaggerUi from 'swagger-ui-express';
 import { swaggerSpec } from './config/swagger';
 import sprint0Router from './routes/sprint0.routes';
 import userRouter from './routes/user.routes';
+import roomRouter from './routes/room.routes';
 
 dotenv.config();
 
@@ -53,6 +54,9 @@ app.use('/api/sprint0', sprint0Router);
 // Rutas de identidad y usuarios
 app.use('/api/users', userRouter);
 
+// Rutas de salas de estudio (US-06)
+app.use('/api/rooms', roomRouter);
+
 // Ruta raíz informativa
 app.get('/', (_req: Request, res: Response) => {
   res.status(200).json({
@@ -63,10 +67,18 @@ app.get('/', (_req: Request, res: Response) => {
     userEndpoints: [
       'GET /api/users/check-username?username=...',
       'GET /api/users/me',
+      'PUT /api/users/me',
+      'PATCH /api/users/me',
+      'DELETE /api/users/me',
       'POST /api/users/register',
       'POST /api/users/google-sync',
       'PUT /api/users/username',
       'PUT /api/users/profile',
+    ],
+    roomEndpoints: [
+      'POST /api/rooms',
+      'GET /api/rooms',
+      'GET /api/rooms/:id',
     ],
   });
 });

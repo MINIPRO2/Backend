@@ -36,8 +36,10 @@ npm run dev
 ```
 
 El servidor quedará disponible en:
-- **Endpoint Base Técnica (TS-00)**: `http://localhost:4000/api/sprint0/status`
 - **Healthcheck**: `http://localhost:4000/api/health`
+- **Estado Firestore**: `http://localhost:4000/api/system/status`
+- **Perfil y Cuenta (US-04 / US-05)**: `GET / PUT / PATCH / DELETE /api/users/me`
+- **Salas Propias (US-06)**: `POST / GET /api/rooms` y `GET /api/rooms/:id`
 - **Documentación Swagger**: `http://localhost:4000/api-docs`
 
 ---
