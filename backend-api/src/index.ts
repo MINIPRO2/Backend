@@ -54,7 +54,7 @@ app.use('/api/sprint0', sprint0Router);
 // Rutas de identidad y usuarios
 app.use('/api/users', userRouter);
 
-// Rutas de salas de estudio (US-06)
+// Rutas de salas de estudio (US-06, US-07, US-08, US-11)
 app.use('/api/rooms', roomRouter);
 
 // Ruta raíz informativa
@@ -78,7 +78,12 @@ app.get('/', (_req: Request, res: Response) => {
     roomEndpoints: [
       'POST /api/rooms',
       'GET /api/rooms',
+      'GET /api/rooms/joined',
       'GET /api/rooms/:id',
+      'POST /api/rooms/:id/join',
+      'PATCH /api/rooms/:id',
+      'DELETE /api/rooms/:id',
+      'GET /api/rooms/:id/messages?limit=50&before=<createdAt>',
     ],
   });
 });

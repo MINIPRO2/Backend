@@ -10,6 +10,7 @@ services:
       - ./backend-api/.env
     environment:
       - PORT=4000
+      - REALTIME_INTERNAL_URL=http://backend-realtime:4001
     restart: unless-stopped
 
   backend-realtime:

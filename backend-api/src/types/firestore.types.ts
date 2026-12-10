@@ -1,3 +1,21 @@
+export interface PinnedMessage {
+  id: string;
+  content: string;
+  senderUsername: string | null;
+  pinnedBy: string;
+  pinnedAt: string;
+}
+
+export interface RoomMemberProfile {
+  uid: string;
+  firstName: string;
+  lastName: string;
+  fullName: string;
+  username: string | null;
+  avatar: string | null;
+  isHost: boolean;
+}
+
 export interface RoomDocument {
   id: string;
   name: string;
@@ -7,6 +25,7 @@ export interface RoomDocument {
   updatedAt: string;
   isActive: boolean;
   participantIds?: string[];
+  pinnedMessage?: PinnedMessage | null;
 }
 
 export interface MessageDocument {

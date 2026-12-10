@@ -1,7 +1,13 @@
+import path from 'path';
 import admin from 'firebase-admin';
 import dotenv from 'dotenv';
 
 dotenv.config();
+// Respaldo para desarrollo local (replica el env_file compartido de docker-compose sin sobrescribir PORT/CORS_ORIGIN)
+dotenv.config({
+  path: path.resolve(__dirname, '../../../backend-api/.env'),
+  override: false,
+});
 
 let firestoreInstance: admin.firestore.Firestore | null = null;
 let initializationError: string | null = null;

@@ -2,9 +2,9 @@ export const swaggerSpec = {
   openapi: '3.0.3',
   info: {
     title: 'Salón de Estudio Colaborativo - Backend API',
-    version: '1.4.0',
+    version: '1.5.0',
     description:
-      'API RESTful principal del Salón de Estudio Colaborativo en Tiempo Real (StudyRoom). Gestiona perfiles de usuario (US-04/US-05), creación y consulta de salas de estudio (US-06), lectura/escritura en Cloud Firestore y verificación de sesión con Firebase Authentication en 3 capas.',
+      'API RESTful principal del Salón de Estudio Colaborativo en Tiempo Real (StudyRoom). Gestiona perfiles de usuario (US-04/US-05), creación, unión, edición y eliminación de salas de estudio con control de anfitrión (US-06/US-07/US-08), historial paginado de chat (US-11), lectura/escritura en Cloud Firestore y verificación de sesión con Firebase Authentication en 3 capas.',
   },
   servers: [
     {
@@ -142,6 +142,29 @@ export const swaggerSpec = {
             items: { type: 'string' },
             example: ['f8a92b10c3d4e5'],
           },
+          pinnedMessage: {
+            type: 'object',
+            nullable: true,
+            properties: {
+              id: { type: 'string', example: 'msg_9xK2mPq8LmN1' },
+              content: { type: 'string', example: 'Ejercicio 4: Integral de x*cos(x^2) dx' },
+              senderUsername: { type: 'string', nullable: true, example: 'sofia_m' },
+              pinnedBy: { type: 'string', example: 'f8a92b10c3d4e5' },
+              pinnedAt: { type: 'string', format: 'date-time' },
+            },
+          },
+        },
+      },
+      RoomMember: {
+        type: 'object',
+        properties: {
+          uid: { type: 'string', example: 'f8a92b10c3d4e5' },
+          firstName: { type: 'string', example: 'Sofia' },
+          lastName: { type: 'string', example: 'Morales' },
+          fullName: { type: 'string', example: 'Sofia Morales' },
+          username: { type: 'string', nullable: true, example: 'sofia_m' },
+          avatar: { type: 'string', nullable: true, example: 'SM' },
+          isHost: { type: 'boolean', example: true },
         },
       },
       CreateRoomDto: {
@@ -155,6 +178,63 @@ export const swaggerSpec = {
             example: 'Cálculo Integral — Grupo 2',
             description:
               'Nombre descriptivo de la sala de estudio (entre 3 y 50 caracteres tras recortar espacios).',
+          },
+        },
+      },
+      UpdateRoomDto: {
+        type: 'object',
+        required: ['name'],
+        properties: {
+          name: {
+            type: 'string',
+            minLength: 3,
+            maxLength: 50,
+            example: 'Cálculo Integral — Repaso Parcial 2',
+            description:
+              'Nuevo nombre de la sala de estudio (entre 3 y 50 caracteres tras recortar espacios).',
+          },
+        },
+      },
+      Message: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', example: 'msg_9xK2mPq8LmN1' },
+          roomId: { type: 'string', example: 'SR-4K8M2P' },
+          senderId: {
+            type: 'string',
+            nullable: true,
+            example: 'f8a92b10c3d4e5',
+          },
+          senderUsername: {
+            type: 'string',
+            nullable: true,
+            example: 'santi.martinez',
+          },
+          senderAvatar: {
+            type: 'string',
+            nullable: true,
+            example: 'SM',
+          },
+          content: {
+            type: 'string',
+            example: '¡Hola equipo! Ya compartí los apuntes del taller.',
+          },
+          createdAt: { type: 'string', format: 'date-time' },
+          authorDeleted: {
+            type: 'boolean',
+            example: false,
+            description:
+              'Indica si la cuenta del autor original fue eliminada (anonimizado).',
+          },
+        },
+      },
+      ForbiddenResponse: {
+        type: 'object',
+        properties: {
+          ok: { type: 'boolean', example: false },
+          error: {
+            type: 'string',
+            example: 'Solo el anfitrión puede editar esta sala.',
           },
         },
       },
@@ -220,7 +300,7 @@ export const swaggerSpec = {
     {
       name: 'Salas de Estudio',
       description:
-        'Creación y visualización de salas propias (US-06) asociadas al estudiante autenticado en Cloud Firestore',
+        'Creación, unión, edición, eliminación con control de anfitrión e historial de chat paginado de salas de estudio (US-06, US-07, US-08 y US-11)',
     },
   ],
   paths: {
@@ -1040,13 +1120,14 @@ export const swaggerSpec = {
       },
       get: {
         tags: ['Salas de Estudio'],
-        summary: 'Lista únicamente las salas propias del usuario autenticado (US-06)',
+        summary:
+          'Lista las salas propias y las salas a las que se ha unido el usuario autenticado (US-06 y US-08)',
         description:
-          'Consulta las salas en Firestore donde `hostId == uid` (extraído del token verificado), ordenadas de la más reciente a la más antigua.',
+          'Consulta en Firestore las salas donde `hostId == uid` o donde `participantIds` contiene `uid` (extraído del token verificado), ordenadas de la más reciente a la más antigua.',
         security: [{ bearerAuth: [] }],
         responses: {
           '200': {
-            description: 'Listado de salas propias del estudiante',
+            description: 'Listado de salas del estudiante (anfitrión e invitado)',
             content: {
               'application/json': {
                 schema: {
@@ -1072,6 +1153,51 @@ export const swaggerSpec = {
           },
           '500': {
             description: 'Error interno al consultar las salas en Firestore',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ServerErrorResponse' },
+              },
+            },
+          },
+        },
+      },
+    },
+    '/api/rooms/joined': {
+      get: {
+        tags: ['Salas de Estudio'],
+        summary:
+          'Lista únicamente las salas a las que el usuario se ha unido como invitado (US-08)',
+        description:
+          'Consulta las salas en Firestore donde `participantIds` contiene `uid` y `hostId != uid`.',
+        security: [{ bearerAuth: [] }],
+        responses: {
+          '200': {
+            description: 'Listado de salas unidas como invitado',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    ok: { type: 'boolean', example: true },
+                    data: {
+                      type: 'array',
+                      items: { $ref: '#/components/schemas/Room' },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          '401': {
+            description: 'No autorizado',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/UnauthorizedResponse' },
+              },
+            },
+          },
+          '500': {
+            description: 'Error interno al consultar las salas',
             content: {
               'application/json': {
                 schema: { $ref: '#/components/schemas/ServerErrorResponse' },
@@ -1139,6 +1265,338 @@ export const swaggerSpec = {
           },
           '500': {
             description: 'Error interno al consultar la sala',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ServerErrorResponse' },
+              },
+            },
+          },
+        },
+      },
+      patch: {
+        tags: ['Salas de Estudio'],
+        summary: 'Edita el nombre de una sala (solo anfitrión — US-07)',
+        description:
+          'Verifica que `room.hostId === uid` (responde HTTP 403 si no coincide), valida el nuevo nombre (3 a 50 caracteres), actualiza `name` y `updatedAt` en Firestore y notifica a `backend-realtime` para emitir `room:updated` a los sockets conectados en la sala.',
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          {
+            name: 'id',
+            in: 'path',
+            required: true,
+            schema: { type: 'string', example: 'SR-4K8M2P' },
+            description: 'Identificador único de la sala de estudio.',
+          },
+        ],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: { $ref: '#/components/schemas/UpdateRoomDto' },
+            },
+          },
+        },
+        responses: {
+          '200': {
+            description: 'Nombre de la sala actualizado correctamente',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    ok: { type: 'boolean', example: true },
+                    message: {
+                      type: 'string',
+                      example: 'Sala actualizada correctamente.',
+                    },
+                    data: { $ref: '#/components/schemas/Room' },
+                  },
+                },
+              },
+            },
+          },
+          '400': {
+            description:
+              'Nombre inválido (vacío o fuera del rango de 3 a 50 caracteres)',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
+          '401': {
+            description: 'No autorizado (token faltante o inválido)',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/UnauthorizedResponse' },
+              },
+            },
+          },
+          '403': {
+            description: 'Permiso denegado: solo el anfitrión puede editar esta sala',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ForbiddenResponse' },
+              },
+            },
+          },
+          '404': {
+            description: 'La sala solicitada no existe',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
+          '500': {
+            description: 'Error interno al actualizar la sala',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ServerErrorResponse' },
+              },
+            },
+          },
+        },
+      },
+      delete: {
+        tags: ['Salas de Estudio'],
+        summary: 'Elimina definitivamente una sala y sus mensajes (solo anfitrión — US-07)',
+        description:
+          'Verifica que `room.hostId === uid` (responde HTTP 403 si no coincide), notifica primero a `backend-realtime` para emitir `room:deleted` a todos los participantes conectados, elimina todos los mensajes de `messages` con `roomId == id` y borra el documento `rooms/{id}` en Firestore.',
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          {
+            name: 'id',
+            in: 'path',
+            required: true,
+            schema: { type: 'string', example: 'SR-4K8M2P' },
+            description: 'Identificador único de la sala a eliminar.',
+          },
+        ],
+        responses: {
+          '200': {
+            description: 'Sala y mensajes asociados eliminados correctamente',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    ok: { type: 'boolean', example: true },
+                    message: {
+                      type: 'string',
+                      example: 'Sala eliminada correctamente.',
+                    },
+                    deletedMessagesCount: { type: 'number', example: 12 },
+                  },
+                },
+              },
+            },
+          },
+          '400': {
+            description: 'Identificador de sala inválido',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
+          '401': {
+            description: 'No autorizado (token faltante o inválido)',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/UnauthorizedResponse' },
+              },
+            },
+          },
+          '403': {
+            description: 'Permiso denegado: solo el anfitrión puede eliminar esta sala',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    ok: { type: 'boolean', example: false },
+                    error: {
+                      type: 'string',
+                      example: 'Solo el anfitrión puede eliminar esta sala.',
+                    },
+                  },
+                },
+              },
+            },
+          },
+          '404': {
+            description: 'La sala solicitada no existe',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
+          '500': {
+            description: 'Error interno al eliminar la sala',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ServerErrorResponse' },
+              },
+            },
+          },
+        },
+      },
+    },
+    '/api/rooms/{id}/join': {
+      post: {
+        tags: ['Salas de Estudio'],
+        summary: 'Valida y registra la participación de un estudiante en una sala (US-08)',
+        description:
+          'Verifica que la sala exista (HTTP 404 si no existe), agrega el `uid` autenticado al arreglo `participantIds` en Firestore (`arrayUnion`) si no es el `hostId` y retorna los datos de la sala junto con `isHost`.',
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          {
+            name: 'id',
+            in: 'path',
+            required: true,
+            schema: { type: 'string', example: 'SR-4K8M2P' },
+            description: 'Identificador único de la sala a la que desea unirse.',
+          },
+        ],
+        responses: {
+          '200': {
+            description: 'Unión a la sala verificada y registrada correctamente',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    ok: { type: 'boolean', example: true },
+                    isHost: { type: 'boolean', example: false },
+                    data: { $ref: '#/components/schemas/Room' },
+                  },
+                },
+              },
+            },
+          },
+          '400': {
+            description: 'Identificador de sala inválido',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
+          '401': {
+            description: 'No autorizado (token faltante o inválido)',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/UnauthorizedResponse' },
+              },
+            },
+          },
+          '404': {
+            description: 'La sala indicada no existe o fue eliminada',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
+          '500': {
+            description: 'Error interno al registrar participación en Firestore',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ServerErrorResponse' },
+              },
+            },
+          },
+        },
+      },
+    },
+    '/api/rooms/{id}/messages': {
+      get: {
+        tags: ['Salas de Estudio'],
+        summary: 'Consulta el historial paginado de mensajes de una sala (US-11)',
+        description:
+          'Verifica que la sala exista (HTTP 404 si no existe), consulta la colección `messages` en Firestore filtrando por `roomId == id`, ordena por `createdAt` descendente con límite `limit` (por defecto 50), invierte el lote a orden cronológico ascendente e informa si hay mensajes anteriores mediante `hasMore`.',
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          {
+            name: 'id',
+            in: 'path',
+            required: true,
+            schema: { type: 'string', example: 'SR-4K8M2P' },
+            description: 'Identificador único de la sala.',
+          },
+          {
+            name: 'limit',
+            in: 'query',
+            required: false,
+            schema: {
+              type: 'integer',
+              minimum: 1,
+              maximum: 100,
+              default: 50,
+              example: 50,
+            },
+            description: 'Cantidad máxima de mensajes a retornar por lote (por defecto 50).',
+          },
+          {
+            name: 'before',
+            in: 'query',
+            required: false,
+            schema: {
+              type: 'string',
+              format: 'date-time',
+              example: '2026-12-10T18:30:00.000Z',
+            },
+            description:
+              'Cursor temporal ISO (`createdAt` del mensaje más antiguo ya cargado) para paginar mensajes anteriores.',
+          },
+        ],
+        responses: {
+          '200': {
+            description: 'Lote de mensajes en orden cronológico ascendente',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    ok: { type: 'boolean', example: true },
+                    data: {
+                      type: 'array',
+                      items: { $ref: '#/components/schemas/Message' },
+                    },
+                    hasMore: { type: 'boolean', example: true },
+                  },
+                },
+              },
+            },
+          },
+          '400': {
+            description: 'Parámetros inválidos (`id`, `limit` o `before`)',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
+          '401': {
+            description: 'No autorizado (token faltante o inválido)',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/UnauthorizedResponse' },
+              },
+            },
+          },
+          '404': {
+            description: 'La sala solicitada no existe',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
+          '500': {
+            description: 'Error interno al consultar el historial en Firestore',
             content: {
               'application/json': {
                 schema: { $ref: '#/components/schemas/ServerErrorResponse' },
