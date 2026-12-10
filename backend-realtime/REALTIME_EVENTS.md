@@ -1,6 +1,6 @@
-# Eventos en Tiempo Real (`backend-realtime` — TS-02)
+# Eventos en Tiempo Real (`backend-realtime` — TS-02, US-07, US-10 y US-11)
 
-Contrato técnico de **Socket.IO**, autenticación de handshake y modelos de datos en **Cloud Firestore** para el servidor `studyroom-realtime`.
+Contrato técnico de **Socket.IO**, autenticación de handshake, persistencia en **Cloud Firestore**, presencia por sala y endpoints internos de notificación para el servidor `studyroom-realtime`.
 
 ---
 
@@ -18,6 +18,7 @@ Toda conexión WebSocket requiere un **Firebase ID Token** válido antes de comp
      auth: {
        token: firebaseIdToken,
      },
+     reconnection: true,
    });
    ```
 2. **Alternativa por cabecera HTTP (`Authorization`):**
@@ -34,44 +35,73 @@ Toda conexión WebSocket requiere un **Firebase ID Token** válido antes de comp
 - `UNAUTHORIZED: Token de autenticación inválido o expirado. Inicia sesión nuevamente.`
 - `SERVICE_UNAVAILABLE: No fue posible verificar la sesión en este momento.`
 
-Cuando el token es válido, el servidor adjunta la identidad verificada en `socket.data.user` (`uid`, `email`, `name`, `username`, `avatar`, `provider`) e inicializa `socket.data.joinedRooms`.
+Cuando el token es válido, el servidor hidrata el perfil desde `users/{uid}` en Firestore y adjunta la identidad verificada en `socket.data.user` (`uid`, `email`, `name`, `username`, `avatar`, `picture`, `provider`), además de inicializar `socket.data.joinedRooms`.
 
 ---
 
-## 2. Catálogo de Eventos de Sala y Presencia
+## 2. Catálogo de Eventos de Sala, Presencia y Ciclo de Vida (US-07 y US-10)
 
-| Evento | Dirección | Payload | Descripción |
+| Evento | Dirección | Payload | Quién lo recibe / Descripción |
 | :--- | :---: | :--- | :--- |
-| `join-room` *(alias `room:join`)* | Cliente → Servidor | `{ roomId: string, displayName?: string }` o `string` | Valida `roomId`, une el socket a la sala (`socket.join(roomId)`), registra la sala en `socket.data.joinedRooms` y notifica a los demás participantes. Acepta callback opcional `ack: (res: RoomActionAck) => void`. |
-| `leave-room` *(alias `room:leave`)* | Cliente → Servidor | `{ roomId: string }` o `string` | Retira al socket de la sala (`socket.leave(roomId)`), actualiza `socket.data.joinedRooms` y avisa a los participantes restantes. Acepta `ack` opcional. |
-| `room:user-joined` *(alias `user-joined`)* | Servidor → Sala | `{ roomId, socketId, uid, username, avatar, displayName, joinedAt }` | Notifica a los miembros actuales de la sala que un estudiante autenticado ingresó. |
-| `room:user-left` *(alias `user-left`)* | Servidor → Sala | `{ roomId, socketId, uid, username, displayName, leftAt }` | Notifica a los miembros restantes que un estudiante salió voluntariamente o se desconectó. |
-| `disconnect` | Automático | — | Recorre todas las salas activas del socket en `try/catch`, emite `room:user-left` / `user-left` y limpia su estado de presencia. |
-| `room:error` | Servidor → Cliente | `{ ok: false, error: string }` | Informa errores de validación o de ejecución sin interrumpir el servidor. |
+| `join-room` *(alias `room:join`)* | Cliente → Servidor | `{ roomId: string, displayName?: string }` o `string` | Valida `roomId`, suscribe el socket a `socket.join(roomId)`, registra la sala en `socket.data.joinedRooms`, emite `room:user-joined` a los demás miembros y emite `room:participants` a toda la sala. Acepta `ack: (res: RoomActionAck) => void`. |
+| `leave-room` *(alias `room:leave`)* | Cliente → Servidor | `{ roomId: string }` o `string` | Retira el socket de `socket.leave(roomId)`, actualiza `socket.data.joinedRooms`, emite `room:user-left` y actualiza `room:participants` para los miembros restantes. Acepta `ack` opcional. |
+| `room:participants` | Servidor → Sala (`io.to(roomId)`) | `{ roomId: string, participants: RoomParticipant[] }` | **Todos los sockets conectados en `roomId`.** Lista en tiempo real de participantes conectados obtenida desde `io.in(roomId).fetchSockets()` (con `socketId`, `uid`, `username`, `name`, `displayName`, `avatar` y `picture`). Se emite en `join-room` / `room:join`, `leave-room` / `room:leave` y `disconnect`. |
+| `room:user-joined` *(alias `user-joined`)* | Servidor → Sala (`socket.to(roomId)`) | `{ roomId, socketId, uid, username, name, avatar, picture, displayName, joinedAt }` | **Demás participantes de `roomId`.** Notifica que un estudiante autenticado ingresó a la sala (útil para anuncios `aria-live="polite"`). |
+| `room:user-left` *(alias `user-left`)* | Servidor → Sala (`socket.to(roomId)`) | `{ roomId, socketId, uid, username, name, displayName, leftAt }` | **Participantes restantes de `roomId`.** Notifica que un estudiante salió voluntariamente o se desconectó. |
+| `room:updated` | Servidor → Sala (`io.to(roomId)`) | `{ roomId: string, name: string, updatedAt: string }` | **Todos los sockets en `roomId`.** Disparado cuando el anfitrión edita el nombre de la sala mediante `PATCH /api/rooms/:id` (notificado vía endpoint interno seguro). |
+| `room:deleted` | Servidor → Sala (`io.to(roomId)`) | `{ roomId: string, roomName: string, message: string }` | **Todos los sockets en `roomId`.** Disparado cuando el anfitrión elimina la sala mediante `DELETE /api/rooms/:id` (por defecto `message: "El anfitrión eliminó la sala."`). Tras emitir el evento, el servidor expulsa a todos los sockets de la sala (`socketsLeave(roomId)`). |
+| `disconnect` | Automático | — | Recorre `socket.data.joinedRooms`, emite `room:user-left` / `user-left` y vuelve a emitir `room:participants` actualizado en cada sala. |
+| `room:error` | Servidor → Cliente | `{ ok: false, error: string }` | Informa errores de validación, aislamiento o persistencia únicamente al socket emisor. |
 
-### Formato de Acknowledgement (`RoomActionAck`)
+### Tipos de presencia y acknowledgement (`src/types/firestore.types.ts`)
 ```ts
-interface RoomActionAck {
+export interface RoomParticipant {
+  socketId: string;
+  uid: string;
+  username: string | null;
+  name: string | null;
+  displayName: string;
+  avatar: string | null;
+  picture: string | null;
+}
+
+export interface RoomActionAck {
   ok: boolean;
   roomId?: string;
   error?: string;
+  participants?: RoomParticipant[];
+  message?: MessageDocument & { senderName: string };
 }
 ```
 
 ---
 
-## 3. Eventos de Chat y Señalización WebRTC
+## 3. Eventos de Chat Persistente y Señalización WebRTC (US-10 y US-11)
 
-| Evento | Dirección | Payload | Descripción |
+| Evento | Dirección | Payload | Quién lo recibe / Descripción |
 | :--- | :---: | :--- | :--- |
-| `chat:message` | Cliente → Servidor | `{ roomId: string, content: string, senderName?: string }` | Valida `roomId` y longitud de `content` (`1–2000`), construye el mensaje con `senderId`, `senderUsername` y `senderAvatar` desde el token verificado y lo retransmite a la sala. |
-| `chat:message` | Servidor → Sala | `MessageDocument & { senderName: string }` | Entregado en tiempo real a todos los miembros conectados a `roomId`. |
-| `webrtc:signal` | Cliente A → Servidor → Cliente B | `{ targetSocketId: string, signal: unknown }` | Retransmite ofertas/respuestas SDP y candidatos ICE adjuntando `senderSocketId` y `senderUid` verificados. |
-| `media:state-change` | Cliente → Servidor → Sala | `{ roomId, audioEnabled, videoEnabled, screenSharing }` | Sincroniza estado de micrófono, cámara y pantalla compartida para la interfaz y anuncios `aria-live`. |
+| `chat:message` | Cliente → Servidor | `{ roomId: string, content: string, senderName?: string }` | Verifica que el socket esté suscrito a `roomId` (aislamiento estricto), valida `content` (`1–2000` caracteres tras `trim()`), **persiste el documento `MessageDocument` en la colección `messages` de Cloud Firestore** con ID generado por Firestore y timestamp ISO del servidor, y solo después lo retransmite. |
+| `chat:message` | Servidor → Sala (`io.to(roomId)`) | `MessageDocument & { senderName: string }` | **Todos los sockets suscritos a `roomId` (y ninguna otra sala).** Incluye `id` (Firestore), `roomId`, `senderId`, `senderUsername`, `senderAvatar`, `senderName`, `content` y `createdAt` (ISO del servidor). |
+| `chat:typing` | Cliente → Servidor → Sala | `{ roomId: string, isTyping: boolean }` → `{ roomId, uid, displayName, isTyping }` | Difunde a los demás participantes de `roomId` el estado «Escribiendo...» del estudiante sin afectar otras salas. |
+| `room:pin-message` | Cliente → Servidor | `{ roomId: string, message: { id, content, senderUsername? } \| null }` | Guarda o limpia `pinnedMessage` en `rooms/{roomId}` en Firestore y emite `room:pinned-updated` a la sala. |
+| `room:pinned-updated` | Servidor → Sala (`io.to(roomId)`) | `{ roomId: string, pinnedMessage: PinnedMessage \| null }` | Sincroniza en tiempo real el banner de mensajes fijados para todos los participantes de la sala. |
+| `webrtc:signal` | Cliente A → Servidor → Cliente B | `{ targetSocketId: string, signal: unknown }` | Retransmite ofertas/respuestas SDP y candidatos ICE únicamente a `targetSocketId`, adjuntando `senderSocketId` y `senderUid` verificados. |
+| `media:state-change` | Cliente → Servidor → Sala | `{ roomId, audioEnabled, videoEnabled, screenSharing }` | Sincroniza estado de micrófono, cámara y pantalla compartida dentro de `roomId`. |
 
 ---
 
-## 4. Modelado de Colecciones en Cloud Firestore (`src/types/firestore.types.ts`)
+## 4. Endpoints Internos Protegidos (`backend-api` → `backend-realtime`, US-07)
+
+Requieren la cabecera `x-internal-secret` coincidente con `INTERNAL_API_SECRET` (o `REALTIME_INTERNAL_SECRET` / `SESSION_SECRET`).
+
+| Método y Ruta | Cuerpo JSON | Efecto en Socket.IO |
+| :--- | :--- | :--- |
+| `POST /internal/rooms/:id/updated` | `{ roomId, name, updatedAt }` | Emite `room:updated` a `io.to(roomId)`. |
+| `POST /internal/rooms/:id/deleted` | `{ roomId, roomName, message }` | Emite `room:deleted` a `io.to(roomId)` y expulsa de `roomId` a todos los sockets conectados (`socketsLeave(roomId)`). |
+
+---
+
+## 5. Modelado de Colecciones en Cloud Firestore (`src/types/firestore.types.ts`)
 
 ### Colección `rooms` (`RoomDocument`)
 ```ts
@@ -103,7 +133,7 @@ export interface MessageDocument {
 
 ---
 
-## 5. Health Check (Docker / Render)
+## 6. Health Check (Docker / Render)
 
 - **Ruta:** `GET /health`
 - **Respuesta (`200 OK`):**
@@ -113,6 +143,6 @@ export interface MessageDocument {
     "status": "ok",
     "service": "studyroom-realtime",
     "connectedClients": 0,
-    "timestamp": "2026-12-03T15:15:00.000Z"
+    "timestamp": "2026-12-10T18:00:00.000Z"
   }
   ```
