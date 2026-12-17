@@ -6,6 +6,7 @@ import { swaggerSpec } from './config/swagger';
 import sprint0Router from './routes/sprint0.routes';
 import userRouter from './routes/user.routes';
 import roomRouter from './routes/room.routes';
+import iceRouter from './routes/ice.routes';
 
 dotenv.config();
 
@@ -57,6 +58,9 @@ app.use('/api/users', userRouter);
 // Rutas de salas de estudio (US-06, US-07, US-08, US-11)
 app.use('/api/rooms', roomRouter);
 
+// Configuración ICE (STUN/TURN) autenticada para WebRTC (TS-03 / Sprint 4)
+app.use('/api/ice-servers', iceRouter);
+
 // Ruta raíz informativa
 app.get('/', (_req: Request, res: Response) => {
   res.status(200).json({
@@ -85,6 +89,7 @@ app.get('/', (_req: Request, res: Response) => {
       'DELETE /api/rooms/:id',
       'GET /api/rooms/:id/messages?limit=50&before=<createdAt>',
     ],
+    webrtcEndpoints: ['GET /api/ice-servers'],
   });
 });
 

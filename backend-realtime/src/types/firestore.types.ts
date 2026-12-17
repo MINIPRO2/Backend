@@ -1,3 +1,5 @@
+import { IceServerConfig } from '../config/iceServers';
+
 export interface PinnedMessage {
   id: string;
   content: string;
@@ -39,9 +41,18 @@ export interface AuthenticatedSocketUser {
   provider?: string;
 }
 
+export interface RoomAvDevices {
+  audio: boolean;
+  video: boolean;
+}
+
+export type RoomParticipantRole = 'Anfitrión' | 'Invitado';
+
 export interface JoinRoomPayload {
   roomId: string;
   displayName?: string;
+  role?: RoomParticipantRole;
+  devices?: Partial<RoomAvDevices>;
 }
 
 export interface LeaveRoomPayload {
@@ -70,24 +81,53 @@ export interface PinMessagePayload {
 
 export interface WebRtcSignalPayload {
   targetSocketId: string;
+  roomId?: string;
   signal: unknown;
+}
+
+export interface WebRtcOfferPayload {
+  to: string;
+  roomId?: string;
+  offer: unknown;
+}
+
+export interface WebRtcAnswerPayload {
+  to: string;
+  roomId?: string;
+  answer: unknown;
+}
+
+export interface WebRtcIceCandidatePayload {
+  to: string;
+  roomId?: string;
+  candidate: unknown;
+}
+
+export interface RoomAvStateChangePayload {
+  roomId?: string;
+  audio: boolean;
+  video: boolean;
 }
 
 export interface MediaStateChangePayload {
   roomId: string;
   audioEnabled: boolean;
   videoEnabled: boolean;
-  screenSharing: boolean;
+  screenSharing?: boolean;
 }
 
 export interface RoomParticipant {
-  socketId: string;
+  userId: string;
   uid: string;
+  socketId: string;
   username: string | null;
   name: string | null;
   displayName: string;
   avatar: string | null;
   picture: string | null;
+  role: RoomParticipantRole;
+  isHost: boolean;
+  devices: RoomAvDevices;
 }
 
 export interface RoomParticipantsPayload {
@@ -112,5 +152,7 @@ export interface RoomActionAck {
   roomId?: string;
   error?: string;
   participants?: RoomParticipant[];
+  iceServers?: IceServerConfig[];
+  devices?: RoomAvDevices;
   message?: MessageDocument & { senderName: string };
 }
