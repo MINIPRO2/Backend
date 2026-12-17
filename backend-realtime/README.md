@@ -1,12 +1,13 @@
 # Backend Tiempo Real (`backend-realtime`)
 
 Servidor independiente en **Node.js + TypeScript + Express + Socket.IO + Firebase Admin SDK** encargado de:
-- Autenticación obligatoria en el handshake WebSocket validando el **Firebase ID Token** (`io.use`).
-- Gestión de presencia en salas de estudio (`join-room` / `room:join`, `leave-room` / `room:leave`, `disconnect`).
-- Enrutamiento en tiempo real de mensajes de chat (`chat:message`) con identidad verificada.
-- Señalización WebRTC (`webrtc:signal`, `media:state-change`) para audio, video y compartición de pantalla.
+- Autenticación obligatoria en el handshake WebSocket (`io.use`) y en `GET /api/ice-servers` validando el **Firebase ID Token**.
+- Entrega segura de configuración **STUN / TURN** desde variables de entorno (`STUN_URL`, `TURN_URL`, `TURN_USERNAME`, `TURN_CREDENTIAL`) sin credenciales hardcodeadas (`TS-03`).
+- Gestión en memoria del estado AV de cada participante por sala (`join-room`, `leave-room`, `disconnect`, llegada tardía `US-13`).
+- Señalización **WebRTC P2P** aislada por sala y sin almacenar medios (`webrtc:offer`, `webrtc:answer`, `webrtc:ice-candidate`) y sincronización de micrófono/cámara (`room:av-state-change`).
+- Enrutamiento y persistencia en Cloud Firestore de mensajes de chat (`chat:message`, `chat:typing`, `room:pin-message`).
 
-Consulta el contrato completo de eventos, payloads y modelos de Firestore en [`REALTIME_EVENTS.md`](./REALTIME_EVENTS.md).
+Consulta el contrato completo de eventos, payloads y diagrama de conexión en [`REALTIME_EVENTS.md`](./REALTIME_EVENTS.md).
 
 ---
 
@@ -15,14 +16,15 @@ Consulta el contrato completo de eventos, payloads y modelos de Firestore en [`R
 ```text
 src/
 ├── config/
-│   └── firebase.ts          # Inicialización Firebase Admin SDK (soporta \n en PRIVATE_KEY y JSON/Base64)
+│   ├── firebase.ts          # Inicialización Firebase Admin SDK (soporta \n en PRIVATE_KEY y JSON/Base64)
+│   └── iceServers.ts        # Lectura de servidores ICE (STUN/TURN) exclusivamente desde variables de entorno
 ├── middlewares/
-│   └── socketAuth.ts        # Verificación de Firebase ID Token en el handshake de Socket.IO
+│   └── socketAuth.ts        # Verificación de Firebase ID Token para Socket.IO y endpoints REST protegidos
 ├── sockets/
-│   └── roomHandlers.ts      # Handlers modulares (join-room, leave-room, chat:message, webrtc:signal, disconnect)
+│   └── roomHandlers.ts      # Estado AV en memoria, señalización WebRTC (TS-03), presencia y chat persistente
 ├── types/
-│   └── firestore.types.ts   # Interfaces TypeScript para colecciones rooms y messages
-└── index.ts                 # Servidor HTTP + Express (/health) + Socket.IO + CORS
+│   └── firestore.types.ts   # Interfaces TypeScript para salas, mensajes, presencia AV y señalización WebRTC
+└── index.ts                 # Servidor HTTP + Express (/health, /api/ice-servers, /internal/*) + Socket.IO + CORS
 ```
 
 ---
@@ -33,14 +35,15 @@ src/
    ```bash
    cp .env.example .env
    ```
-2. Completar las variables de **Firebase Admin SDK** (`FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_KEY` o `FIREBASE_SERVICE_ACCOUNT_JSON`) y `CORS_ORIGIN`.
+2. Completar las variables de **Firebase Admin SDK** (`FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_KEY` o `FIREBASE_SERVICE_ACCOUNT_JSON`), `CORS_ORIGIN` y servidores ICE (`STUN_URL`, `TURN_URL`, `TURN_USERNAME`, `TURN_CREDENTIAL`).
 3. Instalar dependencias y levantar en modo desarrollo:
    ```bash
    npm install
    npm run dev
    ```
-4. Verificar salud del servicio:
-   - `GET http://localhost:4001/health` → `200 OK` (`{ ok: true, status: "ok", service: "studyroom-realtime", ... }`).
+4. Verificar salud y configuración ICE:
+   - `GET http://localhost:4001/health` → `200 OK`
+   - `GET http://localhost:4001/api/ice-servers` (con `Authorization: Bearer <token>`) → `200 OK` (`401` sin token)
 
 ---
 
@@ -64,7 +67,9 @@ docker compose up -d --build
 1. Crear un **Web Service** en Render.
 2. Configurar **Root Directory**: `backend-realtime` y **Environment**: `Docker`.
 3. Configurar **Health Check Path**: `/health`.
-4. Definir las variables de entorno:
+4. Definir las variables de entorno en Render:
    - `PORT=4001`
    - `CORS_ORIGIN=https://tu-app.vercel.app`
    - `FIREBASE_SERVICE_ACCOUNT_JSON` (o `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_KEY`)
+   - `STUN_URL`, `TURN_URL`, `TURN_USERNAME`, `TURN_CREDENTIAL`
+   - `INTERNAL_API_SECRET`
