@@ -2,9 +2,9 @@ export const swaggerSpec = {
   openapi: '3.0.3',
   info: {
     title: 'Salón de Estudio Colaborativo - Backend API',
-    version: '1.5.0',
+    version: '1.6.0',
     description:
-      'API RESTful principal del Salón de Estudio Colaborativo en Tiempo Real (StudyRoom). Gestiona perfiles de usuario (US-04/US-05), creación, unión, edición y eliminación de salas de estudio con control de anfitrión (US-06/US-07/US-08), historial paginado de chat (US-11), lectura/escritura en Cloud Firestore y verificación de sesión con Firebase Authentication en 3 capas.',
+      'API RESTful principal del Salón de Estudio Colaborativo en Tiempo Real (StudyRoom). Gestiona perfiles de usuario (US-04/US-05), creación, unión, edición y eliminación de salas de estudio con control de anfitrión (US-06/US-07/US-08), historial paginado de chat (US-11), configuración autenticada de servidores ICE STUN/TURN para videollamadas WebRTC (TS-03/US-12/US-13), lectura/escritura en Cloud Firestore y verificación de sesión con Firebase Authentication en 3 capas.',
   },
   servers: [
     {
@@ -284,6 +284,46 @@ export const swaggerSpec = {
           },
         },
       },
+      IceServer: {
+        type: 'object',
+        required: ['urls'],
+        properties: {
+          urls: {
+            oneOf: [
+              { type: 'string', example: 'stun:stun.l.google.com:19302' },
+              {
+                type: 'array',
+                items: { type: 'string' },
+                example: ['turn:free.expressturn.com:3478'],
+              },
+            ],
+            description: 'URL o arreglo de URLs STUN/TURN configuradas mediante variables de entorno.',
+          },
+          username: {
+            type: 'string',
+            description: 'Usuario TURN inyectado desde TURN_USERNAME (solo para servidores TURN).',
+          },
+          credential: {
+            type: 'string',
+            description: 'Credencial TURN inyectada desde TURN_CREDENTIAL (solo para servidores TURN).',
+          },
+        },
+      },
+      IceServersResponse: {
+        type: 'object',
+        properties: {
+          ok: { type: 'boolean', example: true },
+          hasTurn: {
+            type: 'boolean',
+            example: true,
+            description: 'Indica si hay al menos un servidor TURN configurado para redes con NAT estricto (Wi-Fi / datos móviles).',
+          },
+          iceServers: {
+            type: 'array',
+            items: { $ref: '#/components/schemas/IceServer' },
+          },
+        },
+      },
     },
   },
   tags: [
@@ -301,6 +341,11 @@ export const swaggerSpec = {
       name: 'Salas de Estudio',
       description:
         'Creación, unión, edición, eliminación con control de anfitrión e historial de chat paginado de salas de estudio (US-06, US-07, US-08 y US-11)',
+    },
+    {
+      name: 'WebRTC e Infraestructura ICE',
+      description:
+        'Entrega autenticada de servidores STUN/TURN desde variables de entorno para conexiones P2P de audio y video en tiempo real (TS-03, US-09, US-12 y US-13)',
     },
   ],
   paths: {
@@ -1600,6 +1645,34 @@ export const swaggerSpec = {
             content: {
               'application/json': {
                 schema: { $ref: '#/components/schemas/ServerErrorResponse' },
+              },
+            },
+          },
+        },
+      },
+    },
+    '/api/ice-servers': {
+      get: {
+        tags: ['WebRTC e Infraestructura ICE'],
+        summary:
+          'Obtiene los servidores STUN/TURN autenticados para negociación WebRTC P2P (TS-03)',
+        description:
+          'Requiere Firebase ID Token válido. Devuelve la lista `iceServers` (STUN y TURN) leída exclusivamente desde variables de entorno del servidor (`STUN_URL`, `TURN_URL`, `TURN_USERNAME`, `TURN_CREDENTIAL`), permitiendo conexiones estables entre dispositivos en distintas redes (Wi-Fi y datos móviles) sin exponer credenciales en el código cliente.',
+        security: [{ bearerAuth: [] }],
+        responses: {
+          '200': {
+            description: 'Configuración ICE lista para `new RTCPeerConnection({ iceServers })`',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/IceServersResponse' },
+              },
+            },
+          },
+          '401': {
+            description: 'No autorizado (sin token o token inválido/expirado)',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/UnauthorizedResponse' },
               },
             },
           },

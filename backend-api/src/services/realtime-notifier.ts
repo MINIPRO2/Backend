@@ -92,3 +92,51 @@ export async function notifyRealtimeRoomDeleted(params: {
     message: params.message || 'El anfitrión eliminó la sala.',
   });
 }
+
+export interface InternalIceServerConfig {
+  urls: string | string[];
+  username?: string;
+  credential?: string;
+}
+
+export async function fetchRealtimeIceServers(): Promise<{
+  iceServers: InternalIceServerConfig[];
+  hasTurn: boolean;
+} | null> {
+  const baseUrl = resolveRealtimeBaseUrl();
+  const url = `${baseUrl}/internal/ice-servers`;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5000);
+
+  try {
+    const response = await fetch(url, {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+        'x-internal-secret': resolveInternalSecret(),
+      },
+      signal: controller.signal,
+    });
+
+    if (!response.ok) return null;
+
+    const payload = (await response.json()) as {
+      ok?: boolean;
+      iceServers?: InternalIceServerConfig[];
+      hasTurn?: boolean;
+    };
+
+    if (!payload?.ok || !Array.isArray(payload.iceServers)) {
+      return null;
+    }
+
+    return {
+      iceServers: payload.iceServers,
+      hasTurn: Boolean(payload.hasTurn),
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
