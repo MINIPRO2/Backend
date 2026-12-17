@@ -5,8 +5,15 @@ import cors from 'cors';
 import dotenv from 'dotenv';
 import { Server, Socket } from 'socket.io';
 import { initFirebase } from './config/firebase';
-import { socketAuthMiddleware } from './middlewares/socketAuth';
-import { registerRoomHandlers } from './sockets/roomHandlers';
+import { getIceServersFromEnv } from './config/iceServers';
+import {
+  httpAuthMiddleware,
+  socketAuthMiddleware,
+} from './middlewares/socketAuth';
+import {
+  clearRoomAvState,
+  registerRoomHandlers,
+} from './sockets/roomHandlers';
 
 dotenv.config();
 
@@ -96,6 +103,26 @@ app.get('/health', (_req: Request, res: Response) => {
   });
 });
 
+// Configuración ICE (STUN/TURN) autenticada desde variables de entorno (TS-03 / Sprint 4)
+app.get('/api/ice-servers', httpAuthMiddleware, (_req: Request, res: Response) => {
+  const { iceServers, hasTurn } = getIceServersFromEnv();
+  res.status(200).json({
+    ok: true,
+    iceServers,
+    hasTurn,
+  });
+});
+
+// Endpoint interno para compartir la configuración ICE hacia backend-api (Swagger / API unificada)
+app.get('/internal/ice-servers', verifyInternalSecret, (_req: Request, res: Response) => {
+  const { iceServers, hasTurn } = getIceServersFromEnv();
+  res.status(200).json({
+    ok: true,
+    iceServers,
+    hasTurn,
+  });
+});
+
 // Endpoints internos protegidos para notificaciones desde backend-api (US-07)
 app.post(
   '/internal/rooms/:id/updated',
@@ -160,6 +187,7 @@ app.post(
         (roomSocket.data.joinedRooms as Set<string>).delete(roomId);
       }
     }
+    clearRoomAvState(roomId);
     io.in(roomId).socketsLeave(roomId);
 
     return res.status(200).json({
